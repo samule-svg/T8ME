@@ -1,0 +1,189 @@
+name: Build plugin
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: DSP tests (GCC and Clang, sanitizers)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Build and run the DSP tests with memory and undefined-behaviour checks
+        run: |
+          for cxx in g++ clang++; do
+            echo "== $cxx"
+            $cxx -std=c++17 -O2 -Wall -Wextra -Wshadow -Wconversion -Wfloat-equal -Werror \
+                 -fsanitize=address,undefined -fno-sanitize-recover=all \
+                 -ISource tests/test_engine.cpp -o dsp_tests_$cxx
+            ./dsp_tests_$cxx
+          done
+
+  # The whole plugin: every parameter, sample rate and block size, latency and bypass,
+  # automation, presets, save/recall, the editor, and the built VST3 loaded like a DAW loads it
+  plugin-tests:
+    name: Plugin tests (Linux host)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev \
+            libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libgl-dev xvfb
+
+      - name: Build the plugin and the test host
+        shell: bash   # with pipefail, so a failed build isn't hidden by tee
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DT8ME_BUILD_HOST_TESTS=ON
+          cmake --build build --target T8ME_VST3 T8MEHostTests --parallel 4 2>&1 | tee build.log
+
+      - name: Fail on warnings in the plugin's own code
+        run: |
+          if grep -E '[/\\](Source|tests)[/\\][^ ]*:[0-9]+:[0-9]+: warning' build.log; then
+            echo "::error::Compiler warnings in plugin code (listed above)"
+            exit 1
+          fi
+          echo "No warnings in plugin code"
+
+      - name: Run the plugin tests
+        run: xvfb-run -a build/T8MEHostTests_artefacts/Release/T8MEHostTests "build/T8ME_artefacts/Release/VST3/T8ME.vst3" t8me
+
+      - name: Upload editor screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: editor-screenshots
+          path: t8me_*.png
+
+  build:
+    needs: test
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            cmake_args: ""
+          - name: macOS
+            os: macos-latest
+            cmake_args: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Configure
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --config Release --parallel 4 2>&1 | tee build.log
+
+      - name: Fail on warnings in the plugin's own code
+        shell: bash
+        run: |
+          # JUCE's third-party code has its own warnings; ours must have none
+          if grep -E '[/\\](Source|tests)[/\\][^ ]*(:[0-9]+:[0-9]+: warning|\([0-9,]+\): warning)' build.log; then
+            echo "::error::Compiler warnings in plugin code (listed above)"
+            exit 1
+          fi
+          echo "No warnings in plugin code"
+
+      - name: Run DSP tests
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        shell: bash
+        run: |
+          OUT="T8ME-${{ matrix.name }}"
+          mkdir -p "$OUT"
+          ART=build/T8ME_artefacts/Release
+          cp -R "$ART/VST3/." "$OUT/"
+          if [ -d "$ART/AU" ]; then cp -R "$ART/AU/." "$OUT/"; fi
+          if [ -d "$ART/Standalone" ]; then cp -R "$ART/Standalone/." "$OUT/"; fi
+          cp README.md "$OUT/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a "$OUT.zip" "$OUT" > /dev/null
+          else
+            ditto -c -k --keepParent "$OUT" "$OUT.zip"
+          fi
+
+      - name: Upload build
+        uses: actions/upload-artifact@v6
+        with:
+          name: T8ME-${{ matrix.name }}
+          path: T8ME-${{ matrix.name }}.zip
+
+  # Every push to main publishes a Release page with the downloads (anyone can download them,
+  # no login needed, and they never expire), named after the VERSION in CMakeLists.txt: bump it
+  # for a new release, otherwise the current release's downloads are replaced. It doesn't wait
+  # for the Mac build (GitHub's Mac machines are sometimes all busy): re-running it later adds its zip.
+  release:
+    name: Publish release
+    needs: [test, plugin-tests, build]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.test.result == 'success' && needs.plugin-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: T8ME-*
+          path: artifacts
+
+      - name: Read the version
+        id: version
+        run: |
+          v=$(sed -n 's/^project([^ ]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "tag=v${v}" >> "$GITHUB_OUTPUT"
+          ls -la artifacts/*/ || true
+          if ! ls artifacts/*/T8ME-*.zip > /dev/null 2>&1; then
+            echo "::error::No builds to publish"
+            exit 1
+          fi
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: T8ME ${{ steps.version.outputs.tag }}
+          make_latest: true
+          fail_on_unmatched_files: false
+          files: artifacts/*/T8ME-*.zip
+          body: |
+            **T8ME** by V/O/I/D: draw what time and volume do, locked to the song. Half speed, reverse, tape stops,
+            scratches, repeats, gates and sidechain pumping, plus pads to play them live. VST3, plus AU and a
+            standalone app on Mac.
+
+            **Windows (FL Studio):** download `T8ME-Windows.zip`, unzip it and copy `T8ME.vst3`
+            to `C:\Program Files\Common Files\VST3` (replace the old one). In FL Studio: Options > Manage plugins >
+            Find installed plugins, then put T8ME on any mixer track.
+            No Visual C++ Redistributable needed.
+
+            **Mac:** download `T8ME-macOS.zip`, unzip it and copy `T8ME.vst3` to
+            `~/Library/Audio/Plug-Ins/VST3` (and `T8ME.component` to `~/Library/Audio/Plug-Ins/Components`),
+            then run once in Terminal:
+            `xattr -cr ~/Library/Audio/Plug-Ins/VST3/"T8ME.vst3" ~/Library/Audio/Plug-Ins/Components/"T8ME.component"`
+            (If the Mac zip isn't here yet, GitHub's Mac build is still queued; it is added when it finishes.)
+
+            See the README for what every control does.
