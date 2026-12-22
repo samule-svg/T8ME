@@ -52,7 +52,9 @@ private:
 
 constexpr double kPi = 3.14159265358979323846;
 
-inline float dbToGain (float db) noexcept { return sameValue (db, 0.0f) ? 1.0f : std::exp (db * 0.11512925464970229f); }
+// 0 dB is exactly 1. A knob at 0 can read -0.0000005 dB, depending on how the compiler and CPU round, so
+// anything closer to 0 than half a knob step (0.01 dB) counts as 0.
+inline float dbToGain (float db) noexcept { return std::abs (db) < 0.005f ? 1.0f : std::exp (db * 0.11512925464970229f); }
 inline float gainToDb (float g, float floorDb = -150.0f) noexcept
 {
     return g > 0.0f ? std::max (floorDb, 20.0f * std::log10 (g)) : floorDb;

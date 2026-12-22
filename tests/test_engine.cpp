@@ -170,11 +170,12 @@ static void testTransparency()
         std::mt19937 rng (2);
         std::vector<float> in ((size_t) fs);
         for (auto& v : in) v = std::uniform_real_distribution<float> (-0.9f, 0.9f) (rng);
-        for (int mode = 0; mode < 3; ++mode)   // straight curves, both decks off, bypassed
+        for (int mode = 0; mode < 4; ++mode)   // straight curves, both decks off, bypassed, knobs a rounding error off
         {
             Rig r (fs);
             if (mode == 1) { r.s.timeOn = r.s.volOn = false; r.s.timeSlot = 7; r.s.volSlot = 4; }
             if (mode == 2) { r.s.bypass = true; r.s.inGainDb = 9.0f; r.s.timeSlot = 7; r.s.volSlot = 4; }
+            if (mode == 3) { r.s.inGainDb = -5.4e-7f; r.s.outGainDb = 5.4e-7f; r.s.mix = 0.9999999f; }
             r.start();
             const auto out = r.run (0.9, [&in] (int64_t n) { return (double) in[(size_t) n]; });
             size_t wrong = 0;

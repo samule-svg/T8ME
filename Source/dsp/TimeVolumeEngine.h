@@ -259,7 +259,7 @@ private:
     {
         inGain.setTarget (dbToGain (s.inGainDb));
         outGain.setTarget (dbToGain (s.outGainDb));
-        mix.setTarget (clampT (s.mix, 0.0f, 1.0f));
+        mix.setTarget (s.mix > 0.9999f ? 1.0f : clampT (s.mix, 0.0f, 1.0f)); // same for a Mix knob at 100 %
         bypass.setTarget (s.bypass ? 1.0f : 0.0f);
         amount.setTarget (clampT (s.timeAmount, 0.0f, 1.0f));
     }

@@ -119,7 +119,7 @@ tests/PluginHostTests.cpp    whole-plugin and hosted-VST3 checks (JUCE)
 
 ## Verification
 
-`tests/test_engine.cpp` (643 checks) is built with `-Werror`, and runs under AddressSanitizer and UBSan:
+`tests/test_engine.cpp` (647 checks) is built with `-Werror`, and runs under AddressSanitizer and UBSan:
 * Transparent settings, both decks off, and bypass are bit-identical to the input at 4 sample rates.
 * Half speed, double time and reverse play a tone at the right pitch within 0.05 dB. Reverse is the mirror image of the input.
 * Repeats land on the beat to the sample. Gates open on the grid.
