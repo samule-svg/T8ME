@@ -13,6 +13,7 @@ T8ME_PARAM (timeOn) T8ME_PARAM (timeSlot) T8ME_PARAM (timeLen) T8ME_PARAM (timeA
 T8ME_PARAM (volOn) T8ME_PARAM (volSlot) T8ME_PARAM (volLen) T8ME_PARAM (volAmt) T8ME_PARAM (volAtk) T8ME_PARAM (volRel)
 T8ME_PARAM (padStop) T8ME_PARAM (padRev) T8ME_PARAM (padHalf) T8ME_PARAM (padStut) T8ME_PARAM (padGate) T8ME_PARAM (padMute)
 T8ME_PARAM (snap) T8ME_PARAM (stopTime) T8ME_PARAM (stutLen) T8ME_PARAM (gateLen)
+T8ME_PARAM (timeCustom)
 #undef T8ME_PARAM
 
 inline constexpr const char* padIds[6] = { padStop, padRev, padHalf, padStut, padGate, padMute };
@@ -92,6 +93,7 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     addFloat  (stopTime, "Stop Time", skewed (50.0f, 4000.0f, 600.0f), 500.0f, ms, "ms");
     addChoice (stutLen,  "Stutter Size", sliceNames(), 3);
     addChoice (gateLen,  "Gate Size", sliceNames(), 3);
+    addBool   (timeCustom, "Custom Time Curve", false);
     return layout;
 }
 
@@ -106,14 +108,14 @@ public:
         pTOn = get (timeOn); pTSlot = get (timeSlot); pTLen = get (timeLen); pTAmt = get (timeAmt); pTFade = get (timeFade);
         pVOn = get (volOn); pVSlot = get (volSlot); pVLen = get (volLen); pVAmt = get (volAmt); pVAtk = get (volAtk); pVRel = get (volRel);
         for (size_t i = 0; i < 6; ++i) pPads[i] = get (padIds[i]);
-        pSnap = get (snap); pStop = get (stopTime); pStut = get (stutLen); pGate = get (gateLen);
+        pSnap = get (snap); pStop = get (stopTime); pStut = get (stutLen); pGate = get (gateLen); pCustom = get (timeCustom);
     }
 
     EngineSettings read() const
     {
         EngineSettings s;
         s.inGainDb = pIn->load(); s.mix = pMix->load() * 0.01f; s.outGainDb = pOut->load(); s.bypass = on (pBypass);
-        s.timeOn = on (pTOn); s.timeSlot = index (pTSlot, kSlots); s.timeBeats = cycleBeats()[(size_t) index (pTLen, 5)];
+        s.timeOn = on (pTOn); s.timeSlot = index (pTSlot, kSlots); s.timeCustom = on (pCustom); s.timeBeats = cycleBeats()[(size_t) index (pTLen, 5)];
         s.timeAmount = pTAmt->load() * 0.01f; s.timeFadeMs = pTFade->load();
         s.volOn = on (pVOn); s.volSlot = index (pVSlot, kSlots); s.volBeats = cycleBeats()[(size_t) index (pVLen, 5)];
         s.volAmount = pVAmt->load() * 0.01f; s.volAttackMs = pVAtk->load(); s.volReleaseMs = pVRel->load();
@@ -130,72 +132,114 @@ private:
     using P = std::atomic<float>*;
     static bool on (P p) { return p->load() >= 0.5f; }
     static int index (P p, int count) { return juce::jlimit (0, count - 1, juce::roundToInt (p->load())); }
-    P pIn, pMix, pOut, pBypass, pTOn, pTSlot, pTLen, pTAmt, pTFade, pVOn, pVSlot, pVLen, pVAmt, pVAtk, pVRel, pSnap, pStop, pStut, pGate;
+    P pIn, pMix, pOut, pBypass, pTOn, pTSlot, pTLen, pTAmt, pTFade, pVOn, pVSlot, pVLen, pVAmt, pVAtk, pVRel, pSnap, pStop, pStut, pGate, pCustom;
     std::array<P, 6> pPads {};
 };
 
 //==============================================================================
-struct Preset { const char* name; std::vector<std::pair<const char*, float>> values; };
+enum PresetGroup { gStart, gPump, gGates, gSpeed, gReverse, gRepeats, gTrap, gTransitions, kPresetGroups };
+inline constexpr const char* presetGroupNames[kPresetGroups] = { "Start", "Pump", "Gates", "Speed", "Reverse", "Repeats", "Dark trap", "Transitions" };
 
-// Slots are named by number as shown in the plugin (1-16); lengths in beats
+struct Preset { const char* name; PresetGroup group; std::vector<std::pair<const char*, float>> values; };
+
+// Slots are named by number as shown in the plugin (1-16); lengths in beats.
+// Projects save the preset's position in this list: add new ones at the end only. The menu sorts them by group.
 inline const std::vector<Preset>& factoryPresets()
 {
     using Values = std::vector<std::pair<const char*, float>>;
     auto len = [] (int beats) { return beats >= 16 ? 4.0f : beats >= 8 ? 3.0f : beats >= 4 ? 2.0f : beats >= 2 ? 1.0f : 0.0f; };
-    auto make = [len] (const char* name, int tSlot, int tBeats, int vSlot, int vBeats, Values more = {})
+    auto make = [len] (PresetGroup group, const char* name, int tSlot, int tBeats, int vSlot, int vBeats, Values more = {})
     {
         Values v { { timeSlot, (float) (tSlot - 1) }, { timeLen, len (tBeats) }, { volSlot, (float) (vSlot - 1) }, { volLen, len (vBeats) } };
         v.insert (v.end(), more.begin(), more.end());
-        return Preset { name, v };
+        return Preset { name, group, v };
     };
     static const std::vector<Preset> presets {
-        { "Init (transparent)", {} },
+        { "Init (transparent)", gStart, {} },
         // ---- Pump
-        make ("Sidechain Classic", 1, 4, 2, 4),
-        make ("Sidechain Gentle",  1, 4, 2, 4,  { { volAmt, 45.0f } }),
-        make ("Deep Pump",         1, 4, 3, 4),
-        make ("Half-Time Pump",    1, 4, 3, 8,  { { volAmt, 85.0f } }),
-        make ("Offbeat Bass",      1, 4, 9, 4,  { { volAtk, 4.0f }, { volRel, 8.0f } }),
+        make (gPump, "Sidechain Classic", 1, 4, 2, 4),
+        make (gPump, "Sidechain Gentle",  1, 4, 2, 4,  { { volAmt, 45.0f } }),
+        make (gPump, "Deep Pump",         1, 4, 3, 4),
+        make (gPump, "Half-Time Pump",    1, 4, 3, 8,  { { volAmt, 85.0f } }),
+        make (gPump, "Offbeat Bass",      1, 4, 9, 4,  { { volAtk, 4.0f }, { volRel, 8.0f } }),
         // ---- Gates
-        make ("Gate 1/8",          1, 4, 4, 4),
-        make ("Gate 1/16",         1, 4, 5, 4),
-        make ("Gate 1/32",         1, 4, 5, 2),
-        make ("Trance Gate",       1, 4, 6, 4),
-        make ("Soft Trance Gate",  1, 4, 6, 4,  { { volAmt, 70.0f }, { volAtk, 12.0f }, { volRel, 25.0f } }),
-        make ("Pluck Maker",       1, 4, 15, 4),
-        make ("Tresillo Chop",     1, 4, 11, 4),
-        make ("Slow Tremolo",      1, 4, 10, 8, { { volAmt, 80.0f } }),
+        make (gGates, "Gate 1/8",          1, 4, 4, 4),
+        make (gGates, "Gate 1/16",         1, 4, 5, 4),
+        make (gGates, "Gate 1/32",         1, 4, 5, 2),
+        make (gGates, "Trance Gate",       1, 4, 6, 4),
+        make (gGates, "Soft Trance Gate",  1, 4, 6, 4,  { { volAmt, 70.0f }, { volAtk, 12.0f }, { volRel, 25.0f } }),
+        make (gGates, "Pluck Maker",       1, 4, 15, 4),
+        make (gGates, "Tresillo Chop",     1, 4, 11, 4),
+        make (gGates, "Slow Tremolo",      1, 4, 10, 8, { { volAmt, 80.0f } }),
         // ---- Speed
-        make ("Half Speed",        2, 4, 1, 4),
-        make ("Half Speed 2 Bars", 2, 8, 1, 4),
-        make ("Half Speed Blend",  2, 4, 1, 4,  { { mix, 50.0f } }),
-        make ("Double Time",       15, 4, 1, 4),
-        make ("Tape Stop",         11, 4, 1, 4),
-        make ("Slow Tape Stop",    11, 16, 1, 4),
-        make ("Tape Spin-Up",      12, 4, 1, 4),
+        make (gSpeed, "Half Speed",        2, 4, 1, 4),
+        make (gSpeed, "Half Speed 2 Bars", 2, 8, 1, 4),
+        make (gSpeed, "Half Speed Blend",  2, 4, 1, 4,  { { mix, 50.0f } }),
+        make (gSpeed, "Double Time",       15, 4, 1, 4),
+        make (gSpeed, "Tape Stop",         11, 4, 1, 4),
+        make (gSpeed, "Slow Tape Stop",    11, 16, 1, 4),
+        make (gSpeed, "Tape Spin-Up",      12, 4, 1, 4),
         // ---- Reverse
-        make ("Reverse 2 Beats",   8, 4, 1, 4),
-        make ("Reverse Every Beat",9, 4, 1, 4),
-        make ("Reverse Fill",      10, 8, 1, 4),
-        make ("Reverse Swells",    9, 4, 13, 4, { { timeFade, 12.0f } }),
+        make (gReverse, "Reverse 2 Beats",   8, 4, 1, 4),
+        make (gReverse, "Reverse Every Beat",9, 4, 1, 4),
+        make (gReverse, "Reverse Fill",      10, 8, 1, 4),
+        make (gReverse, "Reverse Swells",    9, 4, 13, 4, { { timeFade, 12.0f } }),
         // ---- Repeats
-        make ("Beat Repeat",       5, 4, 1, 4),
-        make ("Repeat the Bar",    4, 8, 1, 4),
-        make ("End Roll",          6, 4, 1, 4),
-        make ("Speeding Roll",     7, 4, 1, 4),
-        make ("Stutter Intro",     14, 4, 1, 4),
-        make ("DJ Scratch",        13, 4, 1, 4, { { timeFade, 2.0f } }),
+        make (gRepeats, "Beat Repeat",       5, 4, 1, 4),
+        make (gRepeats, "Repeat the Bar",    4, 8, 1, 4),
+        make (gRepeats, "End Roll",          6, 4, 1, 4),
+        make (gRepeats, "Speeding Roll",     7, 4, 1, 4),
+        make (gRepeats, "Stutter Intro",     14, 4, 1, 4),
+        make (gRepeats, "DJ Scratch",        13, 4, 1, 4, { { timeFade, 2.0f } }),
         // ---- Dark trap
-        make ("Trap Hat Chop",     1, 4, 16, 4),
-        make ("Dark Half-Time",    2, 8, 3, 8,  { { volAmt, 60.0f } }),
-        make ("Phonk Drag",        3, 4, 2, 4,  { { volAmt, 70.0f } }),
-        make ("Broken Tape",       16, 4, 12, 4),
-        make ("808 Stop",          11, 8, 14, 8, { { volRel, 60.0f } }),
+        make (gTrap, "Trap Hat Chop",     1, 4, 16, 4),
+        make (gTrap, "Dark Half-Time",    2, 8, 3, 8,  { { volAmt, 60.0f } }),
+        make (gTrap, "Phonk Drag",        3, 4, 2, 4,  { { volAmt, 70.0f } }),
+        make (gTrap, "Broken Tape",       16, 4, 12, 4),
+        make (gTrap, "808 Stop",          11, 8, 14, 8, { { volRel, 60.0f } }),
         // ---- Builds and transitions
-        make ("Riser Fade",        7, 8, 7, 8),
-        make ("Drop Out",          6, 8, 14, 8),
-        make ("Outro Slow Down",   11, 16, 8, 16),
-        make ("Glitch Machine",    16, 2, 6, 4),
+        make (gTransitions, "Riser Fade",        7, 8, 7, 8),
+        make (gTransitions, "Drop Out",          6, 8, 14, 8),
+        make (gTransitions, "Outro Slow Down",   11, 16, 8, 16),
+        make (gTransitions, "Glitch Machine",    16, 2, 6, 4),
+        // ==== 1.1.0
+        // ---- Pump
+        make (gPump, "Eighth-Note Pump",      1, 4, 2, 2,   { { volAmt, 75.0f } }),
+        make (gPump, "Breathing Pad",         1, 4, 13, 8,  { { volAmt, 60.0f }, { volAtk, 20.0f }, { volRel, 60.0f } }),
+        make (gPump, "Triplet Pump",          1, 4, 3, 4,   { { padGate, 1.0f }, { gateLen, 4.0f }, { volAmt, 80.0f } }),
+        // ---- Gates (the triplets come from the Gate pad, left on)
+        make (gGates, "Triplet Gate 1/8",     1, 4, 1, 4,   { { padGate, 1.0f }, { gateLen, 2.0f } }),
+        make (gGates, "Triplet Gate 1/16",    1, 4, 1, 4,   { { padGate, 1.0f }, { gateLen, 4.0f } }),
+        make (gGates, "Fast Trance Gate",     1, 4, 6, 2),
+        make (gGates, "Eighth-Note Plucks",   1, 4, 15, 8),
+        make (gGates, "Slow Tresillo",        1, 4, 11, 8,  { { volAmt, 90.0f }, { volRel, 10.0f } }),
+        make (gGates, "Fast Tremolo",         1, 4, 10, 2,  { { volAmt, 65.0f } }),
+        // ---- Speed: Amount scales the slope, so these land on real intervals
+        make (gSpeed, "Down a Semitone",      2, 4, 1, 4,   { { timeAmt, 11.2f } }),   // speed 0.944
+        make (gSpeed, "Down a Fourth",        2, 4, 1, 4,   { { timeAmt, 50.0f } }),   // speed 0.75
+        make (gSpeed, "Up a Fifth",           15, 4, 1, 4,  { { timeAmt, 50.0f } }),   // speed 1.5
+        make (gSpeed, "Stop Every Beat",      11, 1, 1, 4),
+        make (gSpeed, "Quick Spin-Ups",       12, 2, 1, 4),
+        // ---- Reverse
+        make (gReverse, "Reverse a Bar",      8, 8, 1, 4),
+        make (gReverse, "Reverse Eighths",    9, 2, 1, 4),
+        make (gReverse, "Half-Speed Reverse", 8, 4, 1, 4,   { { timeAmt, 75.0f } }),   // speed -0.5
+        make (gReverse, "Reverse Shadow",     9, 4, 1, 4,   { { mix, 40.0f }, { timeFade, 15.0f } }),
+        // ---- Repeats
+        make (gRepeats, "Eighth Repeats",     5, 2, 1, 4),
+        make (gRepeats, "Sixteenth Repeats",  5, 1, 1, 4,   { { timeFade, 2.0f } }),
+        make (gRepeats, "Gated Repeat",       5, 4, 5, 4),
+        make (gRepeats, "Fast Scratch",       13, 2, 1, 4,  { { timeFade, 2.0f } }),
+        // ---- Dark trap
+        make (gTrap, "Hat Rolls 1/32",        1, 4, 16, 2,  { { volAtk, 1.0f }, { volRel, 2.0f } }),
+        make (gTrap, "Slowed and Chopped",    2, 8, 16, 4),
+        make (gTrap, "Haunted Fourth",        2, 8, 3, 8,   { { timeAmt, 50.0f }, { volAmt, 55.0f } }),
+        make (gTrap, "Memphis Rewind",        10, 4, 12, 4),
+        make (gTrap, "Bar-End Choke",         1, 4, 14, 4,  { { volRel, 30.0f } }),
+        // ---- Transitions
+        make (gTransitions, "Long Rewind",    10, 16, 1, 4),
+        make (gTransitions, "Vanishing Roll", 7, 8, 8, 8),
+        make (gTransitions, "Fade Up 4 Bars", 1, 4, 7, 16),
     };
     return presets;
 }

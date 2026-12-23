@@ -14,6 +14,7 @@ struct EngineSettings
 
     bool timeOn = true;
     int timeSlot = 0;
+    bool timeCustom = false; // play the hand-drawn curve instead of the slot
     double timeBeats = 4.0;
     float timeAmount = 1.0f, timeFadeMs = 5.0f;
 
@@ -253,7 +254,12 @@ private:
         return f < 1.0 ? f : 0.0;
     }
 
-    int wantedSlot (int deck) const noexcept { return clampT (deck == deckTime ? s.timeSlot : s.volSlot, 0, kSlots - 1); }
+    int wantedSlot (int deck) const noexcept
+    {
+        if (deck == deckTime && s.timeCustom)
+            return kCustomSlot;
+        return clampT (deck == deckTime ? s.timeSlot : s.volSlot, 0, kSlots - 1);
+    }
 
     void updateTargets() noexcept
     {

@@ -102,12 +102,12 @@ void T8meProcessor::setCurrentProgram (int index)
 t8me::Curve T8meProcessor::getCurve (int deck, int slot) const
 {
     const juce::SpinLock::ScopedLockType lock (curveLock);
-    return curves.decks[(size_t) juce::jlimit (0, 1, deck)][(size_t) juce::jlimit (0, t8me::kSlots - 1, slot)];
+    return curves.decks[(size_t) juce::jlimit (0, 1, deck)][(size_t) juce::jlimit (0, t8me::slotCount (deck) - 1, slot)];
 }
 
 void T8meProcessor::setCurve (int deck, int slot, const t8me::Curve& c)
 {
-    if (! juce::isPositiveAndBelow (deck, 2) || ! juce::isPositiveAndBelow (slot, t8me::kSlots))
+    if (! juce::isPositiveAndBelow (deck, 2) || ! juce::isPositiveAndBelow (slot, t8me::slotCount (deck)))
         return;
     {
         const juce::SpinLock::ScopedLockType lock (curveLock);
@@ -119,7 +119,7 @@ void T8meProcessor::setCurve (int deck, int slot, const t8me::Curve& c)
 
 bool T8meProcessor::isCurveEdited (int deck, int slot) const
 {
-    return getCurve (deck, slot) != t8me::factoryCurves (deck)[(size_t) slot].curve;
+    return getCurve (deck, slot) != t8me::factoryCurve (deck, slot);
 }
 
 //==============================================================================
@@ -131,7 +131,7 @@ void T8meProcessor::getStateInformation (juce::MemoryBlock& destData)
     // Only the curves you changed are saved: the rest come from the plugin
     juce::ValueTree drawn ("Curves");
     for (int d = 0; d < 2; ++d)
-        for (int s = 0; s < t8me::kSlots; ++s)
+        for (int s = 0; s < t8me::slotCount (d); ++s)
             if (isCurveEdited (d, s))
             {
                 const auto c = getCurve (d, s);
@@ -167,7 +167,7 @@ void T8meProcessor::setStateInformation (const void* data, int sizeInBytes)
             const int d = t.getProperty ("deck", -1), s = t.getProperty ("slot", -1);
             juce::StringArray nums;
             nums.addTokens (t.getProperty ("points").toString(), " ", {});
-            if (! juce::isPositiveAndBelow (d, 2) || ! juce::isPositiveAndBelow (s, t8me::kSlots) || nums.size() < 6)
+            if (! juce::isPositiveAndBelow (d, 2) || ! juce::isPositiveAndBelow (s, t8me::slotCount (d)) || nums.size() < 6)
                 continue;
             std::vector<t8me::CurvePoint> pts;
             for (int i = 0; i + 2 < nums.size(); i += 3)

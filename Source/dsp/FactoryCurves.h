@@ -7,7 +7,9 @@
 namespace t8me
 {
 constexpr int kSlots = 16;
+constexpr int kCustomSlot = kSlots;   // the time deck's extra curve, drawn by hand and played by the CUSTOM CURVE button
 enum Deck { deckTime = 0, deckVolume = 1 };
+constexpr int slotCount (int deck) noexcept { return deck == deckTime ? kSlots + 1 : kSlots; }
 
 struct NamedCurve { const char* name; Curve curve; };
 
@@ -125,14 +127,21 @@ inline const std::vector<NamedCurve>& factoryCurves (int deck)
     return deck == deckTime ? factoryTimeCurves() : factoryVolumeCurves();
 }
 
+// What a slot holds before anyone draws in it (the custom curve starts as normal playback)
+inline const Curve& factoryCurve (int deck, int slot)
+{
+    static const Curve blank = Curve::flat (0.0f);
+    return slot < kSlots ? factoryCurves (deck)[(size_t) slot].curve : blank;
+}
+
 struct CurveBank
 {
-    std::array<std::array<Curve, (size_t) kSlots>, 2> decks;
+    std::array<std::array<Curve, (size_t) kSlots + 1>, 2> decks;
     CurveBank()
     {
         for (int d = 0; d < 2; ++d)
-            for (int s = 0; s < kSlots; ++s)
-                decks[(size_t) d][(size_t) s] = factoryCurves (d)[(size_t) s].curve;
+            for (int s = 0; s < slotCount (d); ++s)
+                decks[(size_t) d][(size_t) s] = factoryCurve (d, s);
     }
 };
 } // namespace t8me

@@ -1,8 +1,8 @@
 # T8ME by V.O.I.D: time and volume manipulation for FL Studio
 
-| Time | Volume | Perform |
-|---|---|---|
-| ![Time page](docs/previews/t8me_time.png) | ![Volume page](docs/previews/t8me_volume.png) | ![Perform page](docs/previews/t8me_perform.png) |
+| Time | Custom curve | Volume | Perform |
+|---|---|---|---|
+| ![Time page](docs/previews/t8me_time.png) | ![Custom time curve](docs/previews/t8me_custom.png) | ![Volume page](docs/previews/t8me_volume.png) | ![Perform page](docs/previews/t8me_perform.png) |
 
 *Screenshots of the running plugin, rendered by the plugin tests (`tests/PluginHostTests.cpp`).*
 
@@ -39,6 +39,19 @@ The height of the curve is **how far back** the sound is read. The bottom line i
 | **Length** | 1 to 16 beats for one pass of the curve |
 | **Amount** | Scales the curve, down to normal playback |
 | **Crossfade** | How long a jump takes. Short keeps drums sharp, long is smoother on pads and vocals |
+
+### Your own curve
+
+Click **CUSTOM CURVE** and draw a line across the plot: it plays while you draw. The button switches to a time curve of your own,
+apart from the 16, so none of them changes. Click it again, or click one of the 16, to go back; your curve is kept and saved
+with the project.
+
+* Drag draws freehand, and going back over a part redraws it. Hold **shift** for a level line (normal speed, however late).
+* The slope is the speed, so a shaky hand would sound like a wobbling pitch: the line is smoothed as you draw. A stroke that is
+  nearly vertical becomes a clean cut.
+* Turn **DRAW** off to move, bend, add and delete the points of the line, on the grid.
+* The button is also on the PERFORM page, waits for **Snap**, and can be automated (**Custom Time Curve**).
+* Presets play their own time curve, so choosing one switches the button off.
 
 ## VOLUME page
 
@@ -78,13 +91,16 @@ Details that matter in FL Studio:
 | Group | Presets |
 |---|---|
 | Start | Init (transparent) |
-| Pump | Sidechain Classic, Sidechain Gentle, Deep Pump, Half-Time Pump, Offbeat Bass |
-| Gates | Gate 1/8, Gate 1/16, Gate 1/32, Trance Gate, Soft Trance Gate, Pluck Maker, Tresillo Chop, Slow Tremolo |
-| Speed | Half Speed, Half Speed 2 Bars, Half Speed Blend, Double Time, Tape Stop, Slow Tape Stop, Tape Spin-Up |
-| Reverse | Reverse 2 Beats, Reverse Every Beat, Reverse Fill, Reverse Swells |
-| Repeats | Beat Repeat, Repeat the Bar, End Roll, Speeding Roll, Stutter Intro, DJ Scratch |
-| Dark trap | Trap Hat Chop, Dark Half-Time, Phonk Drag, Broken Tape, 808 Stop |
-| Transitions | Riser Fade, Drop Out, Outro Slow Down, Glitch Machine |
+| Pump | Sidechain Classic, Sidechain Gentle, Deep Pump, Half-Time Pump, Offbeat Bass, Eighth-Note Pump, Breathing Pad, Triplet Pump |
+| Gates | Gate 1/8, Gate 1/16, Gate 1/32, Trance Gate, Soft Trance Gate, Pluck Maker, Tresillo Chop, Slow Tremolo, Triplet Gate 1/8, Triplet Gate 1/16, Fast Trance Gate, Eighth-Note Plucks, Slow Tresillo, Fast Tremolo |
+| Speed | Half Speed, Half Speed 2 Bars, Half Speed Blend, Double Time, Tape Stop, Slow Tape Stop, Tape Spin-Up, Down a Semitone, Down a Fourth, Up a Fifth, Stop Every Beat, Quick Spin-Ups |
+| Reverse | Reverse 2 Beats, Reverse Every Beat, Reverse Fill, Reverse Swells, Reverse a Bar, Reverse Eighths, Half-Speed Reverse, Reverse Shadow |
+| Repeats | Beat Repeat, Repeat the Bar, End Roll, Speeding Roll, Stutter Intro, DJ Scratch, Eighth Repeats, Sixteenth Repeats, Gated Repeat, Fast Scratch |
+| Dark trap | Trap Hat Chop, Dark Half-Time, Phonk Drag, Broken Tape, 808 Stop, Hat Rolls 1/32, Slowed and Chopped, Haunted Fourth, Memphis Rewind, Bar-End Choke |
+| Transitions | Riser Fade, Drop Out, Outro Slow Down, Glitch Machine, Long Rewind, Vanishing Roll, Fade Up 4 Bars |
+
+The three triplet presets use the **Gate** pad, left on: click it off on the PERFORM page to open the sound.
+Down a Semitone, Down a Fourth and Up a Fifth are speed changes, so they also catch up with the song at every jump.
 
 ## Download a ready-built plugin
 
@@ -105,8 +121,8 @@ Double-click `build_windows.bat`, then right-click `install_windows.bat` and cho
 
 ```
 Source/dsp/                  dependency-free engine (header-only, testable without JUCE)
-  Curve.h                    points, steps and bends, and the drawing operations
-  FactoryCurves.h            the 16 time and 16 volume curves
+  Curve.h                    points, steps and bends, and the drawing operations (steps and freehand)
+  FactoryCurves.h            the 16 time and 16 volume curves, and the empty custom one
   TimeReader.h               24 s of history read at any speed: windowed-sinc interpolation, cross-faded jumps
   TimeVolumeEngine.h         the whole chain, song position, pads, snap, bypass, meters
 Source/Parameters.h          parameter IDs / ranges / presets
@@ -119,9 +135,10 @@ tests/PluginHostTests.cpp    whole-plugin and hosted-VST3 checks (JUCE)
 
 ## Verification
 
-`tests/test_engine.cpp` (647 checks) is built with `-Werror`, and runs under AddressSanitizer and UBSan:
+`tests/test_engine.cpp` (662 checks) is built with `-Werror`, and runs under AddressSanitizer and UBSan:
 * Transparent settings, both decks off, and bypass are bit-identical to the input at 4 sample rates.
 * Half speed, double time and reverse play a tone at the right pitch within 0.05 dB. Reverse is the mirror image of the input.
+* Freehand strokes: a shaky straight line plays as one steady pitch, cuts are cuts, the rest of the curve stays, and scribbling never overfills it.
 * Repeats land on the beat to the sample. Gates open on the grid.
 * A 100 Hz tone through every curve, switch and pad has no steps bigger than its cross-fade allows (no clicks).
 * A stopped tape is silent and holds no DC. Snap changes nothing before the grid line.
@@ -130,8 +147,8 @@ tests/PluginHostTests.cpp    whole-plugin and hosted-VST3 checks (JUCE)
 * The block size doesn't change the result. Random settings, curves, blocks and tempos stay finite, and NaN input doesn't get stuck.
 
 `tests/PluginHostTests.cpp` runs the real plugin the way a DAW does: every parameter's text, every sample rate from
-22.05 to 192 kHz with blocks from 1 to 8192, latency and bypass, automation while curves are edited, all 40 presets
-(each different, none more than 1 dB over its input), save and recall, drawing with the mouse, every page at three sizes,
+22.05 to 192 kHz with blocks from 1 to 8192, latency and bypass, automation while curves are edited, all 70 presets
+(each different, none more than 1 dB over its input, the named intervals in tune), save and recall, drawing with the mouse, the custom curve from button to sound, every page at three sizes,
 and then the built `T8ME.vst3` loaded through JUCE's VST3 host, following the host's song position.
 
 ## Known limits

@@ -27,11 +27,12 @@ public:
     void restoreFactory();
     void setGrid (int divisions) { grid = divisions; repaint(); } // 0 = off
     int getGrid() const { return grid; }
-    void setDrawMode (bool b) { drawMode = b; repaint(); }
+    void setDrawMode (bool); // drag = draw: steps in the 16 slots, freehand in the custom curve
+    bool isCustom() const { return slot == kCustomSlot; }
 
 private:
     struct Edit { int slot; Curve before; };
-    enum class Drag { none, point, bend, paint };
+    enum class Drag { none, point, bend, paint, freehand };
 
     int slotNow() const;
     double beatsNow() const;
@@ -46,6 +47,7 @@ private:
     void begin();
     void commit();
     void paintCell (juce::Point<float>);
+    void drawFreehand (juce::Point<float>, bool keepLevel);
 
     T8meProcessor& proc;
     const int deck;
@@ -60,6 +62,8 @@ private:
     float dragStartY = 0.0f, dragStartBend = 0.0f;
     Curve beforeDrag;
     std::vector<Edit> history;
+    std::array<float, (size_t) Curve::kColumns> stroke {};
+    int strokeFirst = 0, strokeLast = -1, strokeAt = 0;
 };
 
 //==============================================================================
@@ -150,7 +154,10 @@ private:
         t8me::ui::Section curveSec, slotSec, knobSec;
         t8me::ui::CurveEditor editor;
         t8me::ui::SlotGrid slots;
-        juce::ToggleButton drawButton { "DRAW" };
+        T8meProcessor& proc;
+        juce::ToggleButton customButton { "CUSTOM CURVE" }, drawButton { "DRAW" };
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> customAttachment;
+        bool custom = false;
         juce::TextButton undoButton { "Undo" }, clearButton { "Clear" }, restoreButton { "Restore" };
         juce::ComboBox gridBox;
     };
@@ -163,6 +170,9 @@ private:
         t8me::ui::Section padSec, setSec, timeSec, volSec;
         std::vector<std::unique_ptr<t8me::ui::PadButton>> pads;
         t8me::ui::SlotGrid timeSlots, volSlots;
+        T8meProcessor& proc;
+        juce::ToggleButton customButton { "CUSTOM CURVE" };
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> customAttachment;
     };
 
     T8meProcessor& proc;

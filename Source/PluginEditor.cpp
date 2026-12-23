@@ -9,11 +9,36 @@ namespace
 {
 int paramIndex (T8meProcessor& p, const char* id) { return juce::roundToInt (p.apvts.getRawParameterValue (id)->load()); }
 
+bool customOn (T8meProcessor& p) { return p.apvts.getRawParameterValue (P::timeCustom)->load() >= 0.5f; }
+
 void setParamGesture (juce::RangedAudioParameter& p, float value)
 {
     p.beginChangeGesture();
     p.setValueNotifyingHost (p.convertTo0to1 (value));
     p.endChangeGesture();
+}
+
+// Goes to a slot, or to the hand-drawn time curve
+void selectSlot (T8meProcessor& p, int deck, int slot)
+{
+    if (deck == deckTime && customOn (p) != (slot == kCustomSlot))
+        setParamGesture (*p.apvts.getParameter (P::timeCustom), slot == kCustomSlot ? 1.0f : 0.0f);
+    if (slot < kSlots)
+        setParamGesture (*p.apvts.getParameter (deck == deckTime ? P::timeSlot : P::volSlot), (float) slot);
+}
+
+void setUpCustomButton (T8meProcessor& p, juce::ToggleButton& b, std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>& a)
+{
+    b.getProperties().set ("accentToggle", true);
+    b.setTooltip ("Play the time curve you draw by hand instead of the 16 curves. Turn it on, then draw in the TIME page");
+    a = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, P::timeCustom, b);
+}
+
+// Blinks while Snap keeps the change waiting, like the slots do
+void blinkCustomButton (T8meProcessor& p, juce::ToggleButton& b)
+{
+    const bool playing = p.getMeters().activeSlot[deckTime].load() == kCustomSlot;
+    b.setAlpha (customOn (p) != playing && (juce::Time::getMillisecondCounter() / 170) % 2 != 0 ? 0.45f : 1.0f);
 }
 
 // Normal and faster = accent, slower = paler, standing still = grey, backwards = blue
@@ -59,7 +84,12 @@ CurveEditor::CurveEditor (T8meProcessor& p, int d) : proc (p), deck (d)
     update();
 }
 
-int CurveEditor::slotNow() const { return juce::jlimit (0, kSlots - 1, paramIndex (proc, deck == deckTime ? P::timeSlot : P::volSlot)); }
+int CurveEditor::slotNow() const
+{
+    if (deck == deckTime && customOn (proc))
+        return kCustomSlot;
+    return juce::jlimit (0, kSlots - 1, paramIndex (proc, deck == deckTime ? P::timeSlot : P::volSlot));
+}
 double CurveEditor::beatsNow() const { return P::cycleBeats()[(size_t) juce::jlimit (0, 4, paramIndex (proc, deck == deckTime ? P::timeLen : P::volLen))]; }
 
 juce::Rectangle<float> CurveEditor::plot() const
@@ -138,9 +168,19 @@ void CurveEditor::undo()
     history.pop_back();
     proc.setCurve (deck, e.slot, e.before);
     if (e.slot != slotNow())   // the change was in another slot: go there, so it can be seen
-        if (auto* p = proc.apvts.getParameter (deck == deckTime ? P::timeSlot : P::volSlot))
-            setParamGesture (*p, (float) e.slot);
+        selectSlot (proc, deck, e.slot);
     update();
+}
+
+void CurveEditor::setDrawMode (bool b)
+{
+    if (drag != Drag::none)
+        commit();
+    drag = Drag::none;
+    drawMode = b;
+    hoverPoint = hoverBend = -1;
+    setMouseCursor (b ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
+    repaint();
 }
 
 void CurveEditor::clearCurve()
@@ -153,7 +193,7 @@ void CurveEditor::clearCurve()
 void CurveEditor::restoreFactory()
 {
     begin();
-    curve = factoryCurves (deck)[(size_t) slot].curve;
+    curve = factoryCurve (deck, slot);
     commit();
 }
 
@@ -165,6 +205,35 @@ void CurveEditor::paintCell (juce::Point<float> s)
     curve.paintStep ((float) k / (float) cells, (float) (k + 1) / (float) cells, snapY (c.y));
     proc.setCurve (deck, slot, curve);
     repaint();
+}
+
+// The stroke is kept as a height per column and laid over the curve as it was when the mouse went down,
+// so going back over a part redraws it and what you see is what is playing
+void CurveEditor::drawFreehand (juce::Point<float> s, bool keepLevel)
+{
+    const auto c = toCurve (s);
+    const int col = juce::roundToInt (c.x * (float) (Curve::kColumns - 1));
+    if (strokeLast < 0)
+    {
+        strokeFirst = strokeLast = strokeAt = col;
+        stroke[(size_t) col] = c.y;
+        return;
+    }
+    const float from = stroke[(size_t) strokeAt], to = keepLevel ? from : c.y;
+    const int way = col >= strokeAt ? 1 : -1, distance = std::abs (col - strokeAt);
+    for (int k = 1; k <= distance; ++k)
+        stroke[(size_t) (strokeAt + way * k)] = from + (to - from) * (float) k / (float) distance;
+    stroke[(size_t) col] = to;
+    strokeAt = col;
+    strokeFirst = juce::jmin (strokeFirst, col);
+    strokeLast = juce::jmax (strokeLast, col);
+    auto next = beforeDrag;
+    if (next.paintStroke (stroke.data(), Curve::kColumns, strokeFirst, strokeLast))
+    {
+        curve = next;
+        proc.setCurve (deck, slot, curve);
+        repaint();
+    }
 }
 
 void CurveEditor::mouseDown (const juce::MouseEvent& e)
@@ -182,6 +251,13 @@ void CurveEditor::mouseDown (const juce::MouseEvent& e)
             if (b >= 0) { curve.p[(size_t) b].bend = 0.0f; commit(); }
         }
         hoverPoint = hoverBend = -1;
+        return;
+    }
+    if (drawMode && isCustom())
+    {
+        drag = Drag::freehand;
+        strokeLast = -1;
+        drawFreehand (e.position, false);
         return;
     }
     if (drawMode)
@@ -203,6 +279,7 @@ void CurveEditor::mouseDown (const juce::MouseEvent& e)
 void CurveEditor::mouseDrag (const juce::MouseEvent& e)
 {
     if (drag == Drag::paint) { paintCell (e.position); return; }
+    if (drag == Drag::freehand) { drawFreehand (e.position, e.mods.isShiftDown()); return; }
     if (drag == Drag::point)
     {
         const auto c = toCurve (e.position);
@@ -248,7 +325,8 @@ void CurveEditor::mouseMove (const juce::MouseEvent& e)
         hoverPoint = hp;
         hoverBend = hb;
         setMouseCursor (hp >= 0 ? juce::MouseCursor::DraggingHandCursor
-                                : hb >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+                                : hb >= 0 ? juce::MouseCursor::UpDownResizeCursor
+                                : drawMode ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
         repaint();
     }
 }
@@ -407,6 +485,19 @@ void CurveEditor::paint (juce::Graphics& g)
         }
     }
 
+    // ---- an empty custom curve says what to do
+    if (isCustom() && drawMode && drag == Drag::none && curve == factoryCurve (deck, slot))
+    {
+        const auto box = r.withSizeKeepingCentre (r.getWidth(), 50.0f);
+        g.setColour (colours::text);
+        g.setFont (font (17.0f, true));
+        g.drawText ("Draw your time curve here", box.withHeight (24.0f), juce::Justification::centred);
+        g.setColour (colours::dimText);
+        g.setFont (font (12.5f));
+        g.drawText ("level = normal speed,  going up = slower, then reverse,  going down = faster.  Hold shift for a level line",
+                    box.withTrimmedTop (28.0f), juce::Justification::centred);
+    }
+
     // ---- playhead, with the value under it
     const auto here = toScreen (playhead, curve.eval (playhead));
     g.setColour (colours::text.withAlpha (0.55f));
@@ -455,7 +546,7 @@ juce::Rectangle<int> SlotGrid::cell (int i) const
 
 void SlotGrid::update()
 {
-    const int w = paramIndex (proc, deck == deckTime ? P::timeSlot : P::volSlot), pl = proc.getMeters().activeSlot[deck].load();
+    const int w = deck == deckTime && customOn (proc) ? kCustomSlot : paramIndex (proc, deck == deckTime ? P::timeSlot : P::volSlot), pl = proc.getMeters().activeSlot[deck].load();
     bool changed = w != wanted || pl != playing;
     wanted = w;
     playing = pl;
@@ -470,8 +561,7 @@ void SlotGrid::mouseDown (const juce::MouseEvent& e)
 {
     for (int i = 0; i < kSlots; ++i)
         if (cell (i).contains (e.getPosition()))
-            if (auto* p = proc.apvts.getParameter (deck == deckTime ? P::timeSlot : P::volSlot))
-                setParamGesture (*p, (float) i);
+            selectSlot (proc, deck, i); // also leaves the custom curve
     update();
 }
 
@@ -642,7 +732,8 @@ T8meEditor::DeckPage::DeckPage (T8meProcessor& p, int d)
       slotSec (p.apvts, "CURVES", nullptr, 1),
       knobSec (p.apvts, d == t8me::deckTime ? "TIME" : "VOLUME", nullptr, d == t8me::deckTime ? 3 : 4),
       editor (p, d),
-      slots (p, d, 8)
+      slots (p, d, 8),
+      proc (p)
 {
     if (deck == t8me::deckTime)
     {
@@ -661,6 +752,12 @@ T8meEditor::DeckPage::DeckPage (T8meProcessor& p, int d)
                                                              &drawButton, &undoButton, &clearButton, &restoreButton, &gridBox })
         addAndMakeVisible (c);
 
+    if (deck == t8me::deckTime)
+    {
+        addAndMakeVisible (customButton);
+        setUpCustomButton (p, customButton, customAttachment);
+        customButton.onClick = [this] { update(); };
+    }
     drawButton.getProperties().set ("accentToggle", true);
     drawButton.setTooltip ("Drag across the curve to draw steps, one grid cell at a time");
     drawButton.onClick = [this] { editor.setDrawMode (drawButton.getToggleState()); };
@@ -688,7 +785,9 @@ void T8meEditor::DeckPage::resized()
     clearButton.setBounds (tools.removeFromRight (54));   tools.removeFromRight (6);
     undoButton.setBounds (tools.removeFromRight (54));    tools.removeFromRight (6);
     gridBox.setBounds (tools.removeFromRight (92));       tools.removeFromRight (6);
-    drawButton.setBounds (tools.removeFromRight (64));
+    drawButton.setBounds (tools.removeFromRight (64));    tools.removeFromRight (6);
+    if (deck == t8me::deckTime)
+        customButton.setBounds (tools.removeFromRight (126));
     a.removeFromTop (10);
     knobSec.setBounds (a.removeFromRight (276));
     a.removeFromRight (10);
@@ -700,6 +799,17 @@ void T8meEditor::DeckPage::update()
 {
     editor.update();
     slots.update();
+    if (editor.isCustom() != custom)   // by the button, a slot, a preset, automation or undo
+    {
+        custom = editor.isCustom();
+        drawButton.setToggleState (custom, juce::dontSendNotification);   // ready to draw at once
+        drawButton.setTooltip (custom ? "On: drag to draw freehand (shift keeps it level). Off: move, bend, add and delete points"
+                                      : "Drag across the curve to draw steps, one grid cell at a time");
+        editor.setDrawMode (custom);
+    }
+    if (deck == t8me::deckTime)
+        blinkCustomButton (proc, customButton);
+    restoreButton.setEnabled (! custom);   // nothing to restore: the custom curve is all yours
     undoButton.setEnabled (editor.canUndo());
 }
 
@@ -709,14 +819,16 @@ T8meEditor::PerformPage::PerformPage (T8meProcessor& p)
       timeSec (p.apvts, "TIME CURVES", P::timeOn, 1),
       volSec (p.apvts, "VOLUME CURVES", P::volOn, 1),
       timeSlots (p, t8me::deckTime, 4),
-      volSlots (p, t8me::deckVolume, 4)
+      volSlots (p, t8me::deckVolume, 4),
+      proc (p)
 {
     setSec.addKnob (p.apvts, P::snap, "Snap");
     setSec.addKnob (p.apvts, P::stopTime, "Stop Time");
     setSec.addKnob (p.apvts, P::stutLen, "Stutter Size");
     setSec.addKnob (p.apvts, P::gateLen, "Gate Size");
-    for (auto* c : std::initializer_list<juce::Component*> { &padSec, &setSec, &timeSec, &volSec, &timeSlots, &volSlots })
+    for (auto* c : std::initializer_list<juce::Component*> { &padSec, &setSec, &timeSec, &volSec, &timeSlots, &volSlots, &customButton })
         addAndMakeVisible (c);
+    setUpCustomButton (p, customButton, customAttachment);
     struct Info { const char *id, *title, *sub; };
     for (const auto& i : { Info { P::padStop, "TAPE STOP", "slows to a halt" }, Info { P::padRev, "REVERSE", "plays backwards" },
                            Info { P::padHalf, "HALF SPEED", "an octave down" }, Info { P::padStut, "STUTTER", "repeats a slice" },
@@ -744,6 +856,7 @@ void T8meEditor::PerformPage::resized()
     volSec.setBounds (a);
     timeSlots.setBounds (timeSec.getBounds().reduced (8).withTrimmedTop (24));
     volSlots.setBounds (volSec.getBounds().reduced (8).withTrimmedTop (24));
+    customButton.setBounds (timeSec.getBounds().removeFromTop (32).withTrimmedRight (40).withTrimmedTop (5).withHeight (22).removeFromRight (126));
 }
 
 void T8meEditor::PerformPage::update()
@@ -751,6 +864,7 @@ void T8meEditor::PerformPage::update()
     for (auto& p : pads) p->update();
     timeSlots.update();
     volSlots.update();
+    blinkCustomButton (proc, customButton);
 }
 
 //==============================================================================
@@ -779,8 +893,14 @@ T8meEditor::T8meEditor (T8meProcessor& p)
         content.addAndMakeVisible (tabs[i]);
     }
 
-    for (int i = 0; i < p.getNumPrograms(); ++i)
-        presetBox.addItem (p.getProgramName (i), i + 1);
+    const auto& presets = P::factoryPresets();
+    for (int group = 0; group < P::kPresetGroups; ++group)
+    {
+        presetBox.addSectionHeading (P::presetGroupNames[group]);
+        for (int i = 0; i < (int) presets.size(); ++i)
+            if (presets[(size_t) i].group == group)
+                presetBox.addItem (presets[(size_t) i].name, i + 1);
+    }
     presetBox.setSelectedId (p.getCurrentProgram() + 1, juce::dontSendNotification);
     presetBox.onChange = [this] { if (const int i = presetBox.getSelectedId() - 1; i >= 0) proc.setCurrentProgram (i); };
     content.addAndMakeVisible (presetBox);

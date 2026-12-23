@@ -162,6 +162,137 @@ static void testCurves()
     }
 }
 
+// A stroke as the editor makes it: one height per column
+static std::vector<float> columns (const std::function<double (double)>& f)
+{
+    std::vector<float> v ((size_t) Curve::kColumns);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = (float) f ((double) i / (double) (v.size() - 1));
+    return v;
+}
+
+static void testFreehand()
+{
+    section ("Freehand drawing: straight stays straight, a shaky hand is steadied, cuts are cuts, the rest is left alone");
+    constexpr int last = Curve::kColumns - 1;
+    std::mt19937 rng (4);
+    std::uniform_real_distribution<double> u (-1.0, 1.0);
+
+    Curve c;
+    auto ys = columns ([] (double x) { return 0.5 * x; });
+    CHECK (c.paintStroke (ys.data(), Curve::kColumns, 0, last) && c.n == 2 && std::abs (c.eval (0.5) - 0.25) < 1e-6, "a straight stroke is one line (%d points)", c.n);
+
+    // +-1.5 pixels of wobble on a 300 pixel high plot: the speed must hardly move
+    ys = columns ([&] (double x) { return 0.1 + 0.5 * x + 0.005 * u (rng); });
+    c = Curve();
+    c.paintStroke (ys.data(), Curve::kColumns, 0, last);
+    double err = 0;
+    for (int i = 0; i <= 200; ++i) err = std::max (err, std::abs (c.eval (i / 200.0) - (0.1 + 0.5 * i / 200.0)));
+    CHECK (err < 0.008 && c.n <= 6, "a shaky line comes out straight: %d points, %.4f off", c.n, err);
+
+    // held level by hand, before and after a hill: exactly normal speed, not nearly
+    ys = columns ([&] (double x) { return x < 0.4 ? 0.3 + 0.004 * u (rng) : x < 0.6 ? 0.3 + 0.2 * (1.0 - std::cos (10.0 * kPi * (x - 0.4))) : 0.3 + 0.004 * u (rng); });
+    c = Curve();
+    c.paintStroke (ys.data(), Curve::kColumns, 0, last);
+    CHECK (std::abs (c.eval (0.05) - c.eval (0.3)) < 1e-9 && std::abs (c.eval (0.7) - c.eval (0.95)) < 1e-9 && std::abs (c.eval (0.2) - 0.3) < 0.006,
+           "a line held level by hand is level (%.5f, %.5f)", c.eval (0.3) - c.eval (0.05), c.eval (0.95) - c.eval (0.7));
+
+    // a hill keeps its shape
+    ys = columns ([] (double x) { return 0.4 - 0.4 * std::cos (2.0 * kPi * x); });
+    c = Curve();
+    c.paintStroke (ys.data(), Curve::kColumns, 0, last);
+    err = 0;
+    for (int i = 0; i <= 200; ++i) err = std::max (err, std::abs (c.eval (i / 200.0) - (0.4 - 0.4 * std::cos (2.0 * kPi * i / 200.0))));
+    CHECK (err < 0.006 && c.n < 40, "a hill keeps its shape: %d points, %.4f off", c.n, err);
+
+    // a near-vertical stroke, a few columns wide, is one clean jump
+    ys = columns ([] (double x) { return x < 0.5 ? 0.0 : x > 0.506 ? 0.5 : (x - 0.5) / 0.006 * 0.5; });
+    c = Curve();
+    c.paintStroke (ys.data(), Curve::kColumns, 0, last);
+    CHECK (c.n == 4 && sameValue (c.p[1].x, c.p[2].x) && std::abs (c.p[1].x - 0.503f) < 0.004f && c.p[1].y < 1e-6f && std::abs (c.p[2].y - 0.5f) < 1e-6f,
+           "a near-vertical stroke is a jump (%d points)", c.n);
+
+    bool valid = true, outside = true, drawn = true;
+    for (int round = 0; round < (T8ME_UNDER_SANITIZER ? 400 : 2000); ++round)
+    {
+        Curve before = factoryTimeCurves()[(size_t) (rng() % kSlots)].curve, k = before;
+        for (int e = 0; e < 6; ++e)
+        {
+            int a = (int) (rng() % (unsigned) Curve::kColumns), b = (int) (rng() % (unsigned) Curve::kColumns);
+            if (a > b) std::swap (a, b);
+            double y = 0.5 + 0.5 * u (rng);
+            const double shake = std::pow (10.0, -3.0 + 1.5 * (u (rng) + 1.0));   // from steady to scribbling
+            for (auto& v : ys) { y = clampT (y + shake * u (rng), 0.0, 1.0); v = (float) y; }
+            if (rng() % 50 == 0) ys[(size_t) a] = std::nanf ("");
+            before = k;
+            const bool ok = k.paintStroke (ys.data(), Curve::kColumns, a, b);
+            drawn = drawn && (ok || b == a) && (ok || k == before);
+            valid = valid && k.n >= 2 && k.n <= Curve::kMaxPoints && sameValue (k.p[0].x, 0.0f) && sameValue (k.p[(size_t) k.n - 1].x, 1.0f);
+            for (int i = 1; i < k.n; ++i) valid = valid && k.p[(size_t) i].x >= k.p[(size_t) i - 1].x;
+            const float x0 = (float) a / (float) last, x1 = (float) b / (float) last;
+            for (int i = 0; i + 1 < before.n; ++i)
+            {
+                const auto p = before.p[(size_t) i], q = before.p[(size_t) i + 1];
+                const double x = ((double) p.x + (double) q.x) * 0.5;
+                if (e == 0 && shake < 0.02 && q.x - p.x > 0.001f && (q.x < x0 || p.x > x1))
+                    outside = outside && std::abs (k.eval (x) - before.eval (x)) < 1e-5;
+            }
+        }
+    }
+    CHECK (valid, "whatever is scribbled, the curve is valid and has at most %d points", Curve::kMaxPoints);
+    CHECK (drawn, "every stroke is taken, however busy the curve already is");
+    CHECK (outside, "a stroke leaves the rest of the curve alone");
+
+    // ---- played: the custom curve replaces the slot, in tune, and waits for Snap
+    const double fs = 48000.0;
+    const Signal tone = [fs] (int64_t n) { return sineAt (1000.0, fs, (double) n); };
+    auto bank = std::make_unique<CurveBank>();
+    ys = columns ([&] (double x) { return 0.02 + 0.5 * x + 0.002 * u (rng); });
+    bank->decks[0][(size_t) kCustomSlot].paintStroke (ys.data(), Curve::kColumns, 0, last);
+    Rig r (fs);
+    r.s.timeSlot = 7;
+    r.s.timeCustom = true;
+    r.e->setCurves (*bank);
+    r.start();
+    r.run (2.0, tone);
+    const auto half = r.run (2.0, tone);
+    double level = 0;
+    for (double f = 485.0; f <= 515.0; f += 0.5) level = std::max (level, amplitude (half, 9600, 48000, f, fs));
+    CHECK (level > 0.4, "half speed drawn by a shaky hand plays 1 kHz as one steady tone near 500 Hz (level %.2f)", level);
+
+    Rig w (fs);
+    w.s.timeSlot = 0;
+    w.s.snapBeats = 4.0;
+    w.e->setCurves (*bank);
+    w.start();
+    w.run (0.5, tone);
+    w.s.timeCustom = true;
+    w.run (1.0, tone);
+    CHECK (w.e->getMeters().activeSlot[0].load() == 0, "with Snap the custom curve waits for the line");
+    w.run (1.0, tone);
+    CHECK (w.e->getMeters().activeSlot[0].load() == kCustomSlot, "and comes in on it");
+
+    // ---- no clicks: hills, wobbles and cuts
+    const Signal low = [fs] (int64_t n) { return sineAt (100.0, fs, (double) n); };
+    const float natural = (float) (0.5 * 2.0 * kPi * 100.0 / fs);
+    const std::pair<const char*, std::function<double (double)>> shapes[] = {
+        { "hill", [] (double x) { return 0.3 - 0.3 * std::cos (2.0 * kPi * x); } },
+        { "waves", [] (double x) { return 0.2 + 0.1 * std::sin (8.0 * kPi * x); } },
+        { "cuts", [] (double x) { return x < 0.3 ? 0.0 : x < 0.6 ? 0.4 : 0.1; } } };
+    for (const auto& s : shapes)
+    {
+        auto b = std::make_unique<CurveBank>();
+        ys = columns (s.second);
+        b->decks[0][(size_t) kCustomSlot].paintStroke (ys.data(), Curve::kColumns, 0, last);
+        Rig q (fs);
+        q.s.timeCustom = true;
+        q.e->setCurves (*b);
+        q.start();
+        q.run (4.0, low);
+        const auto out = q.run (4.0, low);
+        CHECK (maxStep (out) < natural * 3.6f + 1.0f * 1.5f / 240.0f, "drawn %s: no clicks (biggest step %.4f)", s.first, maxStep (out));
+    }
+}
+
 static void testTransparency()
 {
     section ("Transparent at the start: bit-identical to the input, at the reported latency");
@@ -278,6 +409,7 @@ static void testClicks()
         { "gate",     [] (EngineSettings& s, bool b) { s.padGate = b; } },
         { "mute",     [] (EngineSettings& s, bool b) { s.padMute = b; } },
         { "slots",    [] (EngineSettings& s, bool b) { s.timeSlot = b ? 4 : 1; s.volSlot = b ? 3 : 1; } },
+        { "custom",   [] (EngineSettings& s, bool b) { s.timeCustom = b; } },
         { "lengths",  [] (EngineSettings& s, bool b) { s.timeBeats = b ? 1.0 : 4.0; s.volBeats = b ? 2.0 : 4.0; } },
         { "mix",      [] (EngineSettings& s, bool b) { s.mix = b ? 0.0f : 1.0f; } },
     };
@@ -477,7 +609,7 @@ static void testFuzz()
         {
             auto& s = r.s;
             s.timeOn = u() < 0.8f; s.volOn = u() < 0.8f; s.bypass = u() < 0.1f;
-            s.timeSlot = (int) (rng() % 18) - 1; s.volSlot = (int) (rng() % 18) - 1;
+            s.timeSlot = (int) (rng() % 18) - 1; s.volSlot = (int) (rng() % 18) - 1; s.timeCustom = u() < 0.2f;
             s.timeBeats = (double) (1 << (rng() % 5)); s.volBeats = (double) (1 << (rng() % 5));
             s.timeAmount = u(); s.volAmount = u(); s.mix = u();
             s.timeFadeMs = 1.0f + 49.0f * u(); s.volAttackMs = 100.0f * u(); s.volReleaseMs = 100.0f * u();
@@ -490,7 +622,7 @@ static void testFuzz()
             r.block = u() < 0.1f ? 1 : 1 + (int) (rng() % 4097);
             for (int e = 0; e < 4; ++e)
             {
-                auto& c = bank->decks[rng() % 2][rng() % kSlots];
+                auto& c = bank->decks[rng() % 2][rng() % (kSlots + 1)];
                 c.addPoint (u(), u());
                 c.paintStep (u(), u(), u());
                 c.p[(size_t) (rng() % (unsigned) c.n)].bend = 2.0f * u() - 1.0f;
@@ -551,6 +683,7 @@ static void testCpu()
 int main()
 {
     testCurves();
+    testFreehand();
     testTransparency();
     testSpeeds();
     testRepeat();
